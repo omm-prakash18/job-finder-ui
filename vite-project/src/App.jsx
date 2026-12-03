@@ -1,145 +1,183 @@
-import React from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { FaExclamationTriangle, FaSearch } from 'react-icons/fa';
 import Header from './Header';
+import Filters from './components/Filters';
+import JobCard, { JobCardSkeleton } from './components/JobCard';
+import { fetchJobs, jobs as allJobs } from './data/jobs';
+import { filterJobs, sortJobs } from './lib/jobs';
+import { useSavedJobs } from './hooks/useSavedJobs';
+import { useTheme } from './hooks/useTheme';
 import './App.css';
-import { FaAmazon, FaDribbble, FaAirbnb, FaApple, FaBookmark, FaRegBookmark } from 'react-icons/fa';
-import { FcGoogle } from 'react-icons/fc';
-import { SiFigma } from 'react-icons/si';
 
-const jobs = [
-  {
-    id: 1,
-    company: 'Amazon',
-    LogoIcon: FaAmazon,
-    logoBg: '#111',
-    logoColor: '#fff',
-    daysAgo: '5 days ago',
-    title: 'Senior UI/UX Designer',
-    tags: ['Part-Time', 'Senior Level'],
-    salary: '$120/hr',
-    location: 'Mumbai, India',
-    isSaved: false
-  },
-  {
-    id: 2,
-    company: 'Google',
-    LogoIcon: FcGoogle,
-    logoBg: '#fff',
-    logoColor: '',
-    daysAgo: '30 days ago',
-    title: 'Graphic Designer',
-    tags: ['Part-Time', 'Flexible Schedule'],
-    salary: '$150-220k',
-    location: 'Kochi, India',
-    isSaved: true
-  },
-  {
-    id: 3,
-    company: 'Dribbble',
-    LogoIcon: FaDribbble,
-    logoBg: '#ea4c89',
-    logoColor: '#fff',
-    daysAgo: '18 days ago',
-    title: 'Senior Motion Designer',
-    tags: ['Contract', 'Remote'],
-    salary: '$85/hr',
-    location: 'Chennai, India',
-    isSaved: false
-  },
-  {
-    id: 4,
-    company: 'Figma',
-    LogoIcon: SiFigma,
-    logoBg: '#222',
-    logoColor: '#fff',
-    daysAgo: '5 days ago',
-    title: 'UX Designer',
-    tags: ['Full-Time', 'In office'],
-    salary: '$200-250k',
-    location: 'Bangalore, India',
-    isSaved: true
-  },
-  {
-    id: 5,
-    company: 'Airbnb',
-    LogoIcon: FaAirbnb,
-    logoBg: '#ff5a5f',
-    logoColor: '#fff',
-    daysAgo: '5 days ago',
-    title: 'Junior UI/UX Designer',
-    tags: ['Contract', 'Remote'],
-    salary: '$100/hr',
-    location: 'Delhi, India',
-    isSaved: false
-  },
-  {
-    id: 6,
-    company: 'Apple',
-    LogoIcon: FaApple,
-    logoBg: '#111',
-    logoColor: '#fff',
-    daysAgo: '5 days ago',
-    title: 'Graphic Designer',
-    tags: ['Full-Time', 'Flexible Schedule'],
-    salary: '$85-120k',
-    location: 'Kerala, India',
-    isSaved: true
-  }
-];
+const DEFAULT_SAVED = allJobs.filter((j) => j.savedByDefault).map((j) => j.id);
 
-const JobCard = ({ job }) => {
-  return (
-    <div className="job-card">
-      <div className="job-card-header">
-        <div 
-          className="job-logo" 
-          style={{ 
-            backgroundColor: job.logoBg, 
-            color: job.logoColor,
-            border: job.company === 'Google' ? '1px solid #eee' : 'none'
-          }}
-        >
-          <job.LogoIcon size={24} />
-        </div>
-        <button className={`save-btn ${job.isSaved ? 'saved' : ''}`}>
-          {job.isSaved ? 'Saved' : 'Save'}
-          {job.isSaved ? <FaBookmark /> : <FaRegBookmark />}
-        </button>
-      </div>
-      
-      <div className="job-company-info">
-        <span className="company-name">{job.company}</span>
-        <span className="days-ago">{job.daysAgo}</span>
-      </div>
-      
-      <h3 className="job-title">{job.title}</h3>
-      
-      <div className="job-tags">
-        {job.tags.map((tag, index) => (
-          <span key={index} className="tag">{tag}</span>
-        ))}
-      </div>
-      
-      <div className="job-card-footer">
-        <div className="job-salary-location">
-          <div className="salary">{job.salary}</div>
-          <div className="location">{job.location}</div>
-        </div>
-        <button className="apply-btn">Apply now</button>
-      </div>
-    </div>
+const App = ({ loadJobs = fetchJobs }) => {
+  const [status, setStatus] = useState('loading');
+  const [jobs, setJobs] = useState([]);
+  const [attempt, setAttempt] = useState(0);
+  const [query, setQuery] = useState('');
+  const [type, setType] = useState('All');
+  const [savedOnly, setSavedOnly] = useState(false);
+  const [sort, setSort] = useState('newest');
+  const [appliedIds, setAppliedIds] = useState(() => new Set());
+  const [toast, setToast] = useState(null);
+  const searchRef = useRef(null);
+  const { savedIds, toggleSaved } = useSavedJobs(DEFAULT_SAVED);
+  const { theme, toggleTheme } = useTheme();
+
+  useEffect(() => {
+    let cancelled = false;
+    Promise.resolve()
+      .then(() => loadJobs())
+      .then((data) => {
+        if (cancelled) return;
+        setJobs(Array.isArray(data) ? data : []);
+        setStatus('ready');
+      })
+      .catch(() => {
+        if (!cancelled) setStatus('error');
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [loadJobs, attempt]);
+
+  const retry = () => {
+    setStatus('loading');
+    setAttempt((n) => n + 1);
+  };
+
+  // "/" focuses search from anywhere (except while typing in a field).
+  useEffect(() => {
+    const onKey = (e) => {
+      const tag = e.target?.tagName;
+      if (e.key === '/' && !e.metaKey && !e.ctrlKey && tag !== 'INPUT' && tag !== 'TEXTAREA' && tag !== 'SELECT') {
+        e.preventDefault();
+        searchRef.current?.focus();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
+
+  useEffect(() => {
+    if (!toast) return undefined;
+    const id = setTimeout(() => setToast(null), 3500);
+    return () => clearTimeout(id);
+  }, [toast]);
+
+  const visibleJobs = useMemo(
+    () => sortJobs(filterJobs(jobs, { query, type, savedOnly }, savedIds), sort),
+    [jobs, query, type, savedOnly, savedIds, sort],
   );
-};
 
-const App = () => {
+  const handleApply = useCallback((job) => {
+    setAppliedIds((prev) => new Set(prev).add(job.id));
+    setToast({ id: Date.now(), message: `Application sent to ${job.company} for ${job.title}.` });
+  }, []);
+
+  const clearFilters = () => {
+    setQuery('');
+    setType('All');
+    setSavedOnly(false);
+  };
+
+  const hasFilters = query !== '' || type !== 'All' || savedOnly;
+
   return (
     <>
-      <Header />
-      <div className="app-container">
-        <div className="jobs-grid">
-          {jobs.map((job, index) => (
-            <JobCard key={index} job={job} />
-          ))}
-        </div>
+      <a href="#jobs" className="skip-link">Skip to job listings</a>
+      <Header
+        savedCount={savedIds.size}
+        savedOnly={savedOnly}
+        onShowSaved={() => setSavedOnly((v) => !v)}
+        theme={theme}
+        onToggleTheme={toggleTheme}
+        onLogin={() => setToast({ id: Date.now(), message: 'Sign-in is not available in this demo yet.' })}
+      />
+      <main className="app-container">
+        <section className="hero" aria-labelledby="hero-title">
+          <h1 id="hero-title">Find your next design role</h1>
+          <p className="hero-sub">Browse hand-picked openings from top product teams. Save the ones you like and apply in one click.</p>
+          <Filters
+            ref={searchRef}
+            query={query}
+            onQueryChange={setQuery}
+            type={type}
+            onTypeChange={setType}
+            savedOnly={savedOnly}
+            onSavedOnlyChange={setSavedOnly}
+            sort={sort}
+            onSortChange={setSort}
+          />
+        </section>
+
+        <section id="jobs" className="results" aria-labelledby="results-title" tabIndex={-1}>
+          <div className="results-bar">
+            <h2 id="results-title" className="results-title">
+              {savedOnly ? 'Saved jobs' : 'Recommended jobs'}
+            </h2>
+            <p className="results-count" role="status" aria-live="polite">
+              {status === 'ready' && `${visibleJobs.length} of ${jobs.length} jobs`}
+              {status === 'loading' && 'Loading jobs…'}
+            </p>
+          </div>
+
+          {status === 'loading' && (
+            <div className="jobs-grid" aria-busy="true">
+              {Array.from({ length: 6 }, (_, i) => <JobCardSkeleton key={i} />)}
+            </div>
+          )}
+
+          {status === 'error' && (
+            <div className="state-panel" role="alert">
+              <FaExclamationTriangle className="state-icon error" aria-hidden="true" />
+              <h3>Couldn&apos;t load jobs</h3>
+              <p>Check your connection and try again.</p>
+              <button type="button" className="primary-btn" onClick={retry}>Try again</button>
+            </div>
+          )}
+
+          {status === 'ready' && visibleJobs.length === 0 && (
+            <div className="state-panel">
+              <FaSearch className="state-icon" aria-hidden="true" />
+              <h3>{savedOnly && savedIds.size === 0 ? 'No saved jobs yet' : 'No jobs match your filters'}</h3>
+              <p>
+                {savedOnly && savedIds.size === 0
+                  ? 'Tap “Save” on any job to keep it here.'
+                  : 'Try a different keyword or clear the filters.'}
+              </p>
+              {hasFilters && (
+                <button type="button" className="primary-btn" onClick={clearFilters}>Clear filters</button>
+              )}
+            </div>
+          )}
+
+          {status === 'ready' && visibleJobs.length > 0 && (
+            <ul className="jobs-grid" aria-label="Job listings">
+              {visibleJobs.map((job) => (
+                <li key={job.id}>
+                  <JobCard
+                    job={job}
+                    saved={savedIds.has(job.id)}
+                    applied={appliedIds.has(job.id)}
+                    onToggleSave={toggleSaved}
+                    onApply={handleApply}
+                  />
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
+      </main>
+
+      <div className="toast-region" aria-live="polite">
+        {toast && (
+          <div className="toast" key={toast.id}>
+            <span>{toast.message}</span>
+            <button type="button" className="toast-close" aria-label="Dismiss notification" onClick={() => setToast(null)}>×</button>
+          </div>
+        )}
       </div>
     </>
   );
